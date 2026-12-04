@@ -1,6 +1,6 @@
 # vw_cleaner_gui_advanced.py
 """
-Bitwarden/Vaultwarden Vault Cleaner - Advanced GUI v2.0
+Bitwarden/Vaultwarden Vault Cleaner - Advanced GUI v2.0.3
 
 Features:
 - Strict mode toggle
@@ -321,7 +321,7 @@ class Worker(QtCore.QObject):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Bitwarden/Vaultwarden Vault Cleaner v2.0")
+        self.setWindowTitle("Bitwarden/Vaultwarden Vault Cleaner v2.0.3")
         self.resize(1200, 850)
         
         # Center window
@@ -342,7 +342,7 @@ class MainWindow(QtWidgets.QMainWindow):
         header.setAlignment(QtCore.Qt.AlignCenter)
         header_layout.addWidget(header)
         
-        version = QtWidgets.QLabel("Advanced Edition v2.0 - Deterministic & Idempotent")
+        version = QtWidgets.QLabel("Advanced Edition v2.0.3 - Deterministic & Idempotent")
         version.setObjectName("versionLabel")
         version.setAlignment(QtCore.Qt.AlignCenter)
         header_layout.addWidget(version)
@@ -879,7 +879,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def show_help(self):
         """Show comprehensive help dialog"""
         help_text = """
-<h2 style="color: #00ff66;">Bitwarden/Vaultwarden Vault Cleaner v2.0</h2>
+<h2 style="color: #00ff66;">Bitwarden/Vaultwarden Vault Cleaner v2.0.3</h2>
 
 <h3 style="color: #00aa44;">Quick Start</h3>
 <ol>
@@ -959,7 +959,7 @@ Deterministic, Idempotent, and Explainable
         """
         
         msg_box = QtWidgets.QMessageBox(self)
-        msg_box.setWindowTitle("Help - Vault Cleaner v2.0")
+        msg_box.setWindowTitle("Help - Vault Cleaner v2.0.3")
         msg_box.setTextFormat(QtCore.Qt.RichText)
         msg_box.setText(help_text)
         msg_box.setStandardButtons(QtWidgets.QMessageBox.Ok)
