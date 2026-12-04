@@ -11,19 +11,19 @@ Supporta:
 
 Usage:
     # Default (conservativo, compatibile con versione originale)
-    python vw_cleaner_cli_v2.py input.json
+    python vw_cleaner_cli.py input.json
     
     # Strict mode (richiede URI condivise)
-    python vw_cleaner_cli_v2.py input.json --merge-policy=strict
+    python vw_cleaner_cli.py input.json --merge-policy=strict
     
     # Dry run (anteprima senza modifiche)
-    python vw_cleaner_cli_v2.py input.json --dry-run
+    python vw_cleaner_cli.py input.json --dry-run
     
     # Explain mode (genera decision log)
-    python vw_cleaner_cli_v2.py input.json --explain
+    python vw_cleaner_cli.py input.json --explain
     
     # Normalizzazione avanzata
-    python vw_cleaner_cli_v2.py input.json --normalize=std
+    python vw_cleaner_cli.py input.json --normalize=std
 
 Author: Principal Engineer Review
 Date: 2026-01-29
@@ -33,7 +33,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from vw_cleaner_core_v2 import (
+from vw_cleaner_core import (
     clean_vault_advanced,
     CleanerConfig,
     MergePolicy,
@@ -343,14 +343,15 @@ def main():
         if not args.quiet:
             if stats.removed > 0:
                 print()
-                print("⚠️  IMPORTANTE:")
+                print("IMPORTANTE:")
                 print(f"   - {stats.removed} item rimossi salvati in: {stats.deleted_file}")
                 print("   - Il file contiene credenziali in chiaro")
                 print("   - VERIFICA il risultato e poi ELIMINA il file deleted")
             
             if args.dry_run:
                 print()
-                print("ℹ️  Dry run completato - nessun file modificato")
+                print("Dry run completato - vault e file deleted non modificati")
+                print("   Il log testuale viene comunque scritto.")
                 print("   Rimuovi --dry-run per applicare le modifiche")
         
         return 0

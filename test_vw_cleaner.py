@@ -38,7 +38,7 @@ from vw_normalization import (
     have_shared_uri,
 )
 
-from vw_cleaner_core_v2 import (
+from vw_cleaner_core import (
     clean_vault_advanced,
     CleanerConfig,
     MergePolicy,

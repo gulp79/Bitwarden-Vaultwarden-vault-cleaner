@@ -1,4 +1,4 @@
-# vw_cleaner_gui_v2.py
+# vw_cleaner_gui_advanced.py
 """
 Bitwarden/Vaultwarden Vault Cleaner - Advanced GUI v2.0
 
@@ -18,7 +18,7 @@ import os
 import datetime
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from vw_cleaner_core_v2 import (
+from vw_cleaner_core import (
     clean_vault_advanced,
     CleanerConfig,
     MergePolicy,

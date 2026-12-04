@@ -1,2 +1,21 @@
 node_modules/
 .env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Build artifacts
+build/
+dist/
+*.spec
+
+# Generated vault data and logs
+*.bak
+bitwarden_cleaned_*.json
+bitwarden_deleted_*.json
+merge_log_*.txt
+merge_decisions_*.json
+benchmark_results.png

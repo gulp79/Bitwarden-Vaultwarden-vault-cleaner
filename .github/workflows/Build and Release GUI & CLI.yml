@@ -102,12 +102,12 @@ jobs:
           mkdir -p dist/final
           # PyInstaller
           if [[ "${{ inputs.build_pyinstaller }}" == "true" || "${{ needs.prepare-matrix.outputs.is_release }}" == "true" ]]; then
-            python -m PyInstaller --clean --onefile --distpath=dist/final --workpath=build/py-cli -n "vw_cleaner_cli_pyinstaller_${{ runner.os }}_$VER" --exclude-module=PySide6 vw_cleaner_cli_v2.py
+            python -m PyInstaller --clean --onefile --distpath=dist/final --workpath=build/py-cli -n "vw_cleaner_cli_pyinstaller_${{ runner.os }}_$VER" --exclude-module=PySide6 vw_cleaner_cli.py
           fi
           # Nuitka
           if [[ "${{ inputs.build_nuitka }}" == "true" || "${{ needs.prepare-matrix.outputs.is_release }}" == "true" ]]; then
             EXT=""; if [ "${{ runner.os }}" = "Windows" ]; then EXT=".exe"; fi
-            python -m nuitka --onefile --assume-yes-for-downloads --output-dir=dist/final --remove-output --nofollow-import-to=PySide6 --output-filename="vw_cleaner_cli_nuitka_${{ runner.os }}_$VER$EXT" vw_cleaner_cli_v2.py
+            python -m nuitka --onefile --assume-yes-for-downloads --output-dir=dist/final --remove-output --nofollow-import-to=PySide6 --output-filename="vw_cleaner_cli_nuitka_${{ runner.os }}_$VER$EXT" vw_cleaner_cli.py
           fi
         shell: bash
       - name: Upload Artifacts
@@ -160,7 +160,7 @@ jobs:
 
           # PyInstaller
           if [[ "${{ inputs.build_pyinstaller }}" == "true" || "${{ needs.prepare-matrix.outputs.is_release }}" == "true" ]]; then
-            python -m PyInstaller --clean --onefile --noconsole --icon="$ICON_PATH" --distpath=dist/final -n "vw_cleaner_gui_pyinstaller_${{ runner.os }}_$VER" vw_cleaner_gui_v2_advanced.py
+            python -m PyInstaller --clean --onefile --noconsole --icon="$ICON_PATH" --distpath=dist/final -n "vw_cleaner_gui_pyinstaller_${{ runner.os }}_$VER" vw_cleaner_gui_advanced.py
           fi
           
           # Nuitka
@@ -175,7 +175,7 @@ jobs:
             else
               OPTS="$OPTS --linux-icon=icona.png"
             fi
-            python -m nuitka $OPTS --output-filename="vw_cleaner_gui_nuitka_${{ runner.os }}_$VER$EXT" vw_cleaner_gui_v2_advanced.py
+            python -m nuitka $OPTS --output-filename="vw_cleaner_gui_nuitka_${{ runner.os }}_$VER$EXT" vw_cleaner_gui_advanced.py
           fi
         shell: bash
 

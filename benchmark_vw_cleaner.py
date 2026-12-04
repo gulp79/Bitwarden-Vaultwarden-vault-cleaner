@@ -24,7 +24,7 @@ from typing import List, Tuple
 import random
 import string
 
-from vw_cleaner_core_v2 import clean_vault_advanced, CleanerConfig, MergePolicy
+from vw_cleaner_core import clean_vault_advanced, CleanerConfig, MergePolicy
 from vw_normalization import NormalizationLevel
 
 
@@ -160,36 +160,36 @@ def run_single_benchmark(
             seed=42 + run  # Seed diverso per ogni run
         )
         
-        # Scrivi su file temporaneo
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            json.dump({"items": items}, f)
-            input_file = f.name
+        # Directory temporanea isolata: input, output, log e backup vengono
+        # rimossi automaticamente al termine della run.
+        with tempfile.TemporaryDirectory(prefix="vw_benchmark_") as tmpdir:
+            input_file = os.path.join(tmpdir, "vault.json")
+            output_file = os.path.join(tmpdir, "cleaned.json")
+            deleted_file = os.path.join(tmpdir, "deleted.json")
+            log_file = os.path.join(tmpdir, "benchmark.log")
+            
+            with open(input_file, "w", encoding="utf-8") as f:
+                json.dump({"items": items}, f, ensure_ascii=False)
+            
+            # Misura tempo
+            start = time.perf_counter()
+            
+            stats = clean_vault_advanced(
+                input_file=input_file,
+                output_file=output_file,
+                deleted_file=deleted_file,
+                log_file=log_file,
+                config=config,
+                log_cb=None,  # Silent
+            )
+            
+            end = time.perf_counter()
         
-        output_file = tempfile.mktemp(suffix='.json')
-        deleted_file = tempfile.mktemp(suffix='.json')
-        
-        # Misura tempo
-        start = time.perf_counter()
-        
-        stats = clean_vault_advanced(
-            input_file=input_file,
-            output_file=output_file,
-            deleted_file=deleted_file,
-            config=config,
-            log_cb=None,  # Silent
-        )
-        
-        end = time.perf_counter()
         elapsed_ms = (end - start) * 1000
         times.append(elapsed_ms)
         
         if run == 0:
             final_stats = stats.to_dict()
-        
-        # Cleanup
-        for f in [input_file, output_file, deleted_file]:
-            if os.path.exists(f):
-                os.unlink(f)
     
     avg_time = statistics.mean(times)
     return avg_time, final_stats
@@ -218,7 +218,7 @@ def run_benchmark_suite(
     print("=" * 70)
     print("BENCHMARK SUITE - Bitwarden/Vaultwarden Vault Cleaner")
     print("=" * 70)
-    print(f"Configuration:")
+    print("Configuration:")
     print(f"  Normalization:  {config.normalization_level.value}")
     print(f"  Merge policy:   {config.merge_policy.value}")
     print(f"  Duplicate ratio: {duplicate_ratio * 100}%")
@@ -255,7 +255,7 @@ def analyze_complexity(results: List[Tuple[int, float, dict]]):
     Verifica se tempo ~ O(N) calculando coefficiente di determinazione R².
     """
     if len(results) < 3:
-        print("Dati insufficienti per analisi complessità")
+        print("Dati insufficienti per analisi complessita")
         return
     
     # Estrai N e tempi
@@ -284,21 +284,21 @@ def analyze_complexity(results: List[Tuple[int, float, dict]]):
     print("COMPLEXITY ANALYSIS")
     print("=" * 70)
     print(f"Linear regression: time = {slope:.6f} * N + {intercept:.2f}")
-    print(f"R² (coefficient of determination): {r_squared:.4f}")
+    print(f"R^2 (coefficient of determination): {r_squared:.4f}")
     print()
     
     if r_squared > 0.95:
-        print("✅ EXCELLENT: Strong linear relationship (R² > 0.95)")
-        print("   Complexity is confirmed O(N)")
+        print("[OK] EXCELLENT: Strong linear relationship (R^2 > 0.95)")
+        print("     Complexity is confirmed O(N)")
     elif r_squared > 0.85:
-        print("✅ GOOD: Linear relationship confirmed (R² > 0.85)")
-        print("   Complexity is approximately O(N)")
+        print("[OK] GOOD: Linear relationship confirmed (R^2 > 0.85)")
+        print("     Complexity is approximately O(N)")
     elif r_squared > 0.70:
-        print("⚠️  MODERATE: Weak linear relationship (R² > 0.70)")
-        print("   Complexity might have non-linear components")
+        print("[WARN] MODERATE: Weak linear relationship (R^2 > 0.70)")
+        print("       Complexity might have non-linear components")
     else:
-        print("❌ POOR: Non-linear behavior detected (R² < 0.70)")
-        print("   Complexity analysis inconclusive")
+        print("[FAIL] POOR: Non-linear behavior detected (R^2 < 0.70)")
+        print("       Complexity analysis inconclusive")
     
     print("=" * 70)
     print()
@@ -311,7 +311,7 @@ def plot_results(results: List[Tuple[int, float, dict]]):
     try:
         import matplotlib.pyplot as plt
     except ImportError:
-        print("⚠️  matplotlib non disponibile - skip grafico")
+        print("[WARN] matplotlib non disponibile - skip grafico")
         return
     
     ns = [r[0] for r in results]
@@ -340,7 +340,8 @@ def plot_results(results: List[Tuple[int, float, dict]]):
     # Salva
     output_file = "benchmark_results.png"
     plt.savefig(output_file, dpi=150, bbox_inches='tight')
-    print(f"📊 Grafico salvato: {output_file}")
+    plt.close()
+    print(f"[INFO] Grafico salvato: {output_file}")
     print()
 
 
@@ -376,7 +377,7 @@ def main():
     # Plot (se disponibile)
     plot_results(results)
     
-    print("✅ Benchmark completato")
+    print("[OK] Benchmark completato")
 
 
 if __name__ == "__main__":
