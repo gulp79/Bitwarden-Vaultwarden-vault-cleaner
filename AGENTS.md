@@ -44,14 +44,14 @@ mypy vw_*.py
 
 ## Invariants (do not break)
 
-- **Determinism**: master selection uses `stable_sort_key` ordered by `(revisionDate, creationDate, id)`, descending. Same input must always produce the same output.
-- **Idempotence**: running the cleaner on its own output must remove zero items.
-- **Zero data loss**: merge is the union of URIs; notes are concatenated; TOTP is preserved when the master lacks it; `favorite`/`folderId` are preserved only with `preserve_all_metadata`.
-- **Conservative defaults**: `MergePolicy.LENIENT` and `NormalizationLevel.MIN`. Do not change defaults without an explicit request.
-- **Untouched items**: non-login items (`type != 1`) and logins missing username or password are always kept.
-- **Merge policies**: `strict` requires a shared URI and never merges empty-URI items; `lenient` merges when URIs overlap or either side has no URIs; `empty_only` merges only when at least one side has no URI.
-- **Secrets**: never log or print passwords, TOTP seeds, or full vault contents.
-- **File safety**: create a timestamped `.bak` before writing, and set output/deleted/decision files to mode `0600` on POSIX.
+- **Determinism**: master selection uses `stable_sort_key` ordered by `(revisionDate, creationDate, id)` descending (timezone-aware UTC). Same input must always produce the same output.
+- **Idempotence**: running the cleaner on its own output must remove zero items (enforced via per-group fixed-point convergence).
+- **Zero data loss**: merge is the union of URIs (preserving `match` modes), `fields`, `passwordHistory`, `collectionIds`, `login.fido2Credentials`, `attachments`, `reprompt` (max), `login.passwordRevisionDate` (newest), and unknown fields; notes are concatenated; TOTP is preserved when the master lacks it; items with conflicting `totp` or `organizationId` are never auto-merged; `favorite`/`folderId` are preserved only with `preserve_all_metadata`.
+- **Conservative defaults**: `MergePolicy.LENIENT` and `NormalizationLevel.MIN` (passwords exact, URIs lowercase only scheme/host). Do not change defaults without an explicit request.
+- **Untouched items**: non-login items (`type != 1`) and logins missing valid username or password are always kept.
+- **Merge policies**: `strict` requires a shared URI and never merges empty-URI items; `lenient` merges when URIs overlap or either side has no URIs; `empty_only` merges only when at least one side has no URI (all respect `totp`/`organizationId` conflict guards).
+- **Secrets**: never log or print usernames, passwords, TOTP seeds, or full vault contents.
+- **File safety**: validate input (rejecting encrypted/malformed exports) and path collisions before writing; create a timestamped `.bak` before writing; write outputs atomically via temp file + `os.replace`, setting `0600` on POSIX. `--dry-run` writes no files on disk.
 
 ## Editing rules
 

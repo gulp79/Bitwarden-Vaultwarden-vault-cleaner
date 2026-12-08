@@ -30,14 +30,15 @@ Date: 2026-01-29
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
+from typing import List, Optional
 
 from vw_cleaner_core import (
     clean_vault_advanced,
     CleanerConfig,
     MergePolicy,
-    ConflictResolution,
 )
 from vw_normalization import NormalizationLevel
 
@@ -107,8 +108,8 @@ Note importanti:
         default="min",
         help="""Livello di normalizzazione (default: min)
             none        = Match esatto, nessuna normalizzazione
-            min         = Trim whitespace, lowercase hostname URI (CONSERVATIVO)
-            std         = + case-insensitive username, query string sorting
+            min         = Trim username, password esatta, lowercase scheme/host URI (CONSERVATIVO)
+            std         = + case-insensitive username, IDN Punycode, query string sorting
             aggressive  = + eTLD+1 riduzione (NON RACCOMANDATO - falsi positivi!)
         """
     )
@@ -171,6 +172,11 @@ Note importanti:
         metavar="FILE",
         help="Path custom per decision log (se --explain attivo)"
     )
+    advanced_group.add_argument(
+        "--compact",
+        action="store_true",
+        help="Scrive JSON compatto senza indentazione (più veloce per vault grandi)"
+    )
     
     # === INFO ===
     parser.add_argument(
@@ -204,7 +210,26 @@ def validate_args(args) -> bool:
     if not input_path.suffix.lower() == ".json":
         print(f"WARNING: Il file non ha estensione .json: {args.input_file}", file=sys.stderr)
         print("Continuo comunque...", file=sys.stderr)
-    
+
+    if not args.dry_run:
+        def _np(p: str) -> str:
+            return os.path.normcase(os.path.realpath(os.path.abspath(p)))
+
+        in_norm = _np(args.input_file)
+        for flag_name, flag_val in [
+            ("--output", args.output),
+            ("--deleted", args.deleted),
+            ("--log", args.log),
+            ("--decision-log", args.decision_log),
+        ]:
+            if flag_val and _np(flag_val) == in_norm:
+                print(f"ERROR: {flag_name} non può coincidere con input_file", file=sys.stderr)
+                return False
+
+        if args.output and args.deleted and _np(args.output) == _np(args.deleted):
+            print("ERROR: --output e --deleted devono essere file distinti", file=sys.stderr)
+            return False
+
     return True
 
 
@@ -251,16 +276,13 @@ def interactive_mode():
     
     # Esegui
     try:
-        stats = clean_vault_advanced(
+        clean_vault_advanced(
             input_file=input_file,
             output_file=output_file,
             deleted_file=deleted_file,
             config=config,
             log_cb=print,
         )
-        
-        print()
-        print(stats.summary_text())
         return 0
     
     except Exception as e:
@@ -268,10 +290,10 @@ def interactive_mode():
         return 1
 
 
-def main():
+def main(argv: Optional[List[str]] = None) -> int:
     """Entry point principale."""
     parser = create_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     
     # Modalità interattiva se nessun argomento
     if not args.input_file:
@@ -305,6 +327,7 @@ def main():
         preserve_all_metadata=args.preserve_metadata,
         enable_explain=args.explain,
         enable_dry_run=args.dry_run,
+        compact_json=args.compact,
         notes_separator=args.notes_separator,
     )
     
@@ -334,14 +357,14 @@ def main():
             log_cb=log_callback,
         )
         
-        # Summary
-        if args.summary or not args.quiet:
-            print()
+        # In modalità non-quiet il summary è già stato emesso via log_cb;
+        # in --quiet + --summary stampalo esplicitamente una sola volta.
+        if args.quiet and args.summary:
             print(stats.summary_text())
         
         # Warnings
         if not args.quiet:
-            if stats.removed > 0:
+            if stats.removed > 0 and not args.dry_run:
                 print()
                 print("IMPORTANTE:")
                 print(f"   - {stats.removed} item rimossi salvati in: {stats.deleted_file}")
@@ -350,8 +373,7 @@ def main():
             
             if args.dry_run:
                 print()
-                print("Dry run completato - vault e file deleted non modificati")
-                print("   Il log testuale viene comunque scritto.")
+                print("Dry run completato - nessun file scritto su disco")
                 print("   Rimuovi --dry-run per applicare le modifiche")
         
         return 0

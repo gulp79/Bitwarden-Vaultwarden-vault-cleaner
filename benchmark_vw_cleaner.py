@@ -32,9 +32,10 @@ from vw_normalization import NormalizationLevel
 # SYNTHETIC DATA GENERATION
 # =============================================================================
 
-def generate_random_string(length: int = 10) -> str:
+def generate_random_string(length: int = 10, rng: random.Random | None = None) -> str:
     """Genera stringa random alfanumerica."""
-    return ''.join(random.choices(string.ascii_letters + string.digits, k=length))
+    generator = rng or random
+    return ''.join(generator.choices(string.ascii_letters + string.digits, k=length))
 
 
 def generate_synthetic_vault(
@@ -44,7 +45,7 @@ def generate_synthetic_vault(
     seed: int = 42
 ) -> List[dict]:
     """
-    Genera vault sintetico con caratteristiche controllate.
+    Genera vault sintetico con caratteristiche controllate in O(N).
     
     Args:
         n_items: Numero totale di item da generare
@@ -55,20 +56,23 @@ def generate_synthetic_vault(
     Returns:
         Lista di item Bitwarden sintetici
     """
-    random.seed(seed)
+    rng = random.Random(seed)
     items = []
     
     n_unique = int(n_items * (1 - duplicate_ratio))
     n_duplicates = n_items - n_unique
     
-    # Pool di credenziali uniche
+    # Pool di credenziali uniche con indice O(1) verso URI originale
     unique_credentials = [
-        (f"user{i}@example.com", f"pass{generate_random_string(8)}")
+        (f"user{i}@example.com", f"pass{generate_random_string(8, rng)}")
         for i in range(n_unique)
     ]
+    username_to_uri: dict[str, str] = {}
     
     # Genera item unici
     for i, (username, password) in enumerate(unique_credentials):
+        uri = f"http://unique-{i}.example.com"
+        username_to_uri[username] = uri
         item = {
             "type": 1,
             "id": f"unique-{i}",
@@ -76,32 +80,22 @@ def generate_synthetic_vault(
             "login": {
                 "username": username,
                 "password": password,
-                "uris": [{"uri": f"http://unique-{i}.example.com"}]
+                "uris": [{"uri": uri}]
             },
             "revisionDate": f"2024-01-{(i % 28) + 1:02d}T10:00:00Z",
-            "creationDate": f"2024-01-01T10:00:00Z",
+            "creationDate": "2024-01-01T10:00:00Z",
         }
         items.append(item)
     
-    # Genera duplicati
-    duplicate_sources = random.choices(unique_credentials, k=n_duplicates)
+    # Genera duplicati (O(1) lookup)
+    duplicate_sources = rng.choices(unique_credentials, k=n_duplicates) if unique_credentials else []
     
     for i, (username, password) in enumerate(duplicate_sources):
-        # Decidi se ha URI condivisa
-        has_shared_uri = random.random() < shared_uri_ratio
+        has_shared_uri = rng.random() < shared_uri_ratio
         
         if has_shared_uri:
-            # Trova l'item originale e riusa la sua URI
-            original = next(
-                (item for item in items if item["login"]["username"] == username),
-                None
-            )
-            if original:
-                uri = original["login"]["uris"][0]["uri"]
-            else:
-                uri = f"http://shared-{i}.example.com"
+            uri = username_to_uri.get(username, f"http://shared-{i}.example.com")
         else:
-            # URI completamente diversa
             uri = f"http://different-{i}.example.com"
         
         item = {
@@ -114,12 +108,12 @@ def generate_synthetic_vault(
                 "uris": [{"uri": uri}]
             },
             "revisionDate": f"2024-01-{(i % 28) + 1:02d}T11:00:00Z",
-            "creationDate": f"2024-01-01T11:00:00Z",
+            "creationDate": "2024-01-01T11:00:00Z",
         }
         items.append(item)
     
     # Shuffle per evitare pattern evidenti
-    random.shuffle(items)
+    rng.shuffle(items)
     
     return items
 
@@ -133,35 +127,34 @@ def run_single_benchmark(
     config: CleanerConfig,
     duplicate_ratio: float = 0.3,
     shared_uri_ratio: float = 0.5,
-    n_runs: int = 3
+    n_runs: int = 5,
+    warmup: int = 1,
 ) -> Tuple[float, dict]:
     """
-    Esegue benchmark singolo con N item.
+    Esegue benchmark singolo con N item (con warmup e mediana).
     
     Args:
         n_items: Numero di item
         config: Configurazione cleaner
         duplicate_ratio: Frazione duplicati
         shared_uri_ratio: Frazione con URI condivise
-        n_runs: Numero di run per mediare il tempo
+        n_runs: Numero di run misurate
+        warmup: Numero di run di warmup scartate
     
     Returns:
-        Tupla (avg_time_ms, stats_dict)
+        Tupla (median_time_ms, stats_dict)
     """
     times = []
-    final_stats = None
+    final_stats: dict = {}
     
-    for run in range(n_runs):
-        # Genera dataset
+    for run in range(-warmup, n_runs):
         items = generate_synthetic_vault(
             n_items=n_items,
             duplicate_ratio=duplicate_ratio,
             shared_uri_ratio=shared_uri_ratio,
-            seed=42 + run  # Seed diverso per ogni run
+            seed=42 + run,
         )
         
-        # Directory temporanea isolata: input, output, log e backup vengono
-        # rimossi automaticamente al termine della run.
         with tempfile.TemporaryDirectory(prefix="vw_benchmark_") as tmpdir:
             input_file = os.path.join(tmpdir, "vault.json")
             output_file = os.path.join(tmpdir, "cleaned.json")
@@ -171,78 +164,73 @@ def run_single_benchmark(
             with open(input_file, "w", encoding="utf-8") as f:
                 json.dump({"items": items}, f, ensure_ascii=False)
             
-            # Misura tempo
             start = time.perf_counter()
-            
             stats = clean_vault_advanced(
                 input_file=input_file,
                 output_file=output_file,
                 deleted_file=deleted_file,
                 log_file=log_file,
                 config=config,
-                log_cb=None,  # Silent
+                log_cb=None,
             )
-            
             end = time.perf_counter()
         
-        elapsed_ms = (end - start) * 1000
-        times.append(elapsed_ms)
-        
-        if run == 0:
-            final_stats = stats.to_dict()
+        if run >= 0:
+            elapsed_ms = (end - start) * 1000
+            times.append(elapsed_ms)
+            if run == 0:
+                final_stats = stats.to_dict()
     
-    avg_time = statistics.mean(times)
-    return avg_time, final_stats
+    median_time = statistics.median(times)
+    final_stats["bench_mean_ms"] = statistics.mean(times)
+    final_stats["bench_stdev_ms"] = statistics.stdev(times) if len(times) > 1 else 0.0
+    return median_time, final_stats
 
 
 def run_benchmark_suite(
     sizes: List[int],
     config: CleanerConfig,
     duplicate_ratio: float = 0.3,
-    n_runs: int = 3
+    n_runs: int = 5
 ) -> List[Tuple[int, float, dict]]:
     """
-    Esegue suite completa di benchmark.
-    
-    Args:
-        sizes: Lista di dimensioni N da testare
-        config: Configurazione
-        duplicate_ratio: Frazione duplicati
-        n_runs: Numero di run per size
-    
-    Returns:
-        Lista di tuple (n_items, avg_time_ms, stats)
+    Esegue suite completa di benchmark (end-to-end: include backup, I/O JSON, log).
     """
     results = []
     
-    print("=" * 70)
-    print("BENCHMARK SUITE - Bitwarden/Vaultwarden Vault Cleaner")
-    print("=" * 70)
+    print("=" * 82)
+    print("BENCHMARK SUITE (End-to-End I/O + Core) - Bitwarden/Vaultwarden Vault Cleaner")
+    print("=" * 82)
     print("Configuration:")
-    print(f"  Normalization:  {config.normalization_level.value}")
-    print(f"  Merge policy:   {config.merge_policy.value}")
+    print(f"  Normalization:   {config.normalization_level.value}")
+    print(f"  Merge policy:    {config.merge_policy.value}")
+    print(f"  Compact JSON:    {config.compact_json}")
     print(f"  Duplicate ratio: {duplicate_ratio * 100}%")
-    print(f"  Runs per size:  {n_runs}")
-    print("=" * 70)
+    print(f"  Runs per size:   {n_runs} (with 1 warmup)")
+    print("=" * 82)
     print()
-    print(f"{'N Items':>10} | {'Time (ms)':>12} | {'Items/sec':>12} | {'Removed':>10} | {'Groups':>10}")
-    print("-" * 70)
+    print(f"{'N Items':>10} | {'Median (ms)':>11} | {'Stdev (ms)':>10} | {'Items/sec':>11} | {'Removed':>9} | {'Groups':>8}")
+    print("-" * 82)
     
     for n in sizes:
-        avg_time, stats = run_single_benchmark(
+        median_time, stats = run_single_benchmark(
             n_items=n,
             config=config,
             duplicate_ratio=duplicate_ratio,
             n_runs=n_runs
         )
         
-        items_per_sec = (n / avg_time) * 1000 if avg_time > 0 else 0
+        items_per_sec = (n / median_time) * 1000 if median_time > 0 else 0
+        stdev_ms = stats.get("bench_stdev_ms", 0.0)
         
-        print(f"{n:10,} | {avg_time:12.2f} | {items_per_sec:12.0f} | {stats['removed']:10} | {stats['groups_analyzed']:10}")
+        print(
+            f"{n:10,} | {median_time:11.2f} | {stdev_ms:10.2f} | "
+            f"{items_per_sec:11.0f} | {stats['removed']:9} | {stats['groups_analyzed']:8}"
+        )
         
-        results.append((n, avg_time, stats))
+        results.append((n, median_time, stats))
     
-    print("=" * 70)
+    print("=" * 82)
     print()
     
     return results

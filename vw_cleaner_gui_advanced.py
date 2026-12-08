@@ -14,16 +14,17 @@ Author: Principal Engineer Review
 Date: 2026-01-29
 """
 
+import html
 import os
 import datetime
+import threading
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from vw_cleaner_core import (
     clean_vault_advanced,
     CleanerConfig,
     MergePolicy,
-    DEFAULT_OUTPUT,
-    DEFAULT_DELETED,
+    OperationCancelledError,
 )
 from vw_normalization import NormalizationLevel
 
@@ -293,14 +294,23 @@ class Worker(QtCore.QObject):
     log = QtCore.Signal(str)
     progress = QtCore.Signal(int, int)
     finished = QtCore.Signal(object)  # CleanerStats object
+    cancelled = QtCore.Signal()
     failed = QtCore.Signal(str)
 
-    def __init__(self, input_file, output_file, deleted_file, config: CleanerConfig):
+    def __init__(
+        self,
+        input_file,
+        output_file,
+        deleted_file,
+        config: CleanerConfig,
+        cancel_event: threading.Event | None = None,
+    ):
         super().__init__()
         self.input_file = input_file
         self.output_file = output_file
         self.deleted_file = deleted_file
         self.config = config
+        self.cancel_event = cancel_event
 
     @QtCore.Slot()
     def run(self):
@@ -312,8 +322,11 @@ class Worker(QtCore.QObject):
                 config=self.config,
                 log_cb=self.log.emit,
                 progress_cb=lambda d, t: self.progress.emit(d, t),
+                cancel_check=self.cancel_event.is_set if self.cancel_event else None,
             )
             self.finished.emit(stats)
+        except OperationCancelledError:
+            self.cancelled.emit()
         except Exception as e:
             self.failed.emit(str(e))
 
@@ -423,9 +436,9 @@ class MainWindow(QtWidgets.QMainWindow):
         norm_label = QtWidgets.QLabel("Normalization Level:")
         norm_label.setToolTip(
             "Controls how aggressive matching is:\n\n"
-            "• min (default): Trim whitespace, lowercase hostname\n"
+            "• min (default): Trim username, exact password, lowercase scheme/host\n"
             "  → SAFE, recommended for first use\n\n"
-            "• std: + case-insensitive username, default port removal\n"
+            "• std: + case-insensitive username, IDN Punycode, query sorting\n"
             "  → More duplicates found, still conservative\n\n"
             "• none: Exact match only\n"
             "  → Debug mode, very strict"
@@ -437,8 +450,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.norm_combo.addItem("None (exact match only)", "none")
         self.norm_combo.setCurrentIndex(0)
         self.norm_combo.setToolTip(
-            "min: Safe, trims whitespace and normalizes hostname\n"
-            "std: Also makes username case-insensitive\n"
+            "min: Safe, trims username, keeps exact password, normalizes URI scheme/host\n"
+            "std: Also makes username case-insensitive and normalizes IDN/query/default ports\n"
             "none: Exact match, no normalization"
         )
         
@@ -532,6 +545,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.run_btn.setCursor(QtCore.Qt.PointingHandCursor)
         self.run_btn.setMinimumHeight(50)
         self.run_btn.setToolTip("Start the vault cleaning process")
+
+        self.cancel_btn = QtWidgets.QPushButton("⏹ Cancel")
+        self.cancel_btn.setObjectName("dangerButton")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.cancel_btn.setMinimumHeight(50)
+        self.cancel_btn.setToolTip("Cancel the currently running cleaning process")
         
         self.open_btn = QtWidgets.QPushButton("📂 Open Output Folder")
         self.open_btn.setEnabled(False)
@@ -550,6 +570,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.help_btn.setToolTip("Show detailed help and documentation")
         
         btn_layout.addWidget(self.run_btn, 3)
+        btn_layout.addWidget(self.cancel_btn, 1)
         btn_layout.addWidget(self.open_btn, 2)
         btn_layout.addWidget(self.clear_btn, 1)
         btn_layout.addWidget(self.help_btn, 1)
@@ -561,6 +582,7 @@ class MainWindow(QtWidgets.QMainWindow):
         btn_out.clicked.connect(self.browse_output)
         btn_del.clicked.connect(self.browse_deleted)
         self.run_btn.clicked.connect(self.start)
+        self.cancel_btn.clicked.connect(self.cancel_processing)
         self.open_btn.clicked.connect(self.open_output_folder)
         self.clear_btn.clicked.connect(self.clear_log)
         self.help_btn.clicked.connect(self.show_help)
@@ -569,7 +591,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setAcceptDrops(True)
 
         self._last_output_dir = None
+        self._last_dry_run = False
         self._processing = False
+        self._worker_thread: QtCore.QThread | None = None
+        self.worker: Worker | None = None
+        self._cancel_event: threading.Event | None = None
 
     def center_window(self):
         """Center window on screen"""
@@ -593,7 +619,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.update_output_paths(file_path)
 
     def append_log(self, msg: str):
-        """Append message to log with color coding"""
+        """Append message to log with color coding and safe HTML escaping."""
         if "✅" in msg or "Completed" in msg or "success" in msg.lower():
             color = "#00ff66"
         elif "❌" in msg or "Error" in msg or "Failed" in msg:
@@ -603,8 +629,9 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             color = "#9dffb8"
         
-        self.log_view.append(f'<span style="color: {color};">{msg}</span>')
-        self.log_view.moveCursor(QtGui.QTextCursor.End)
+        safe_msg = html.escape(msg)
+        self.log_view.append(f'<span style="color: {color};">{safe_msg}</span>')
+        self.log_view.moveCursor(QtGui.QTextCursor.MoveOperation.End)
 
     def clear_log(self):
         """Clear the log"""
@@ -660,15 +687,28 @@ class MainWindow(QtWidgets.QMainWindow):
         
         if not os.path.exists(input_file):
             return False, f"Input file does not exist:\n{input_file}"
+        if not os.path.isfile(input_file):
+            return False, f"Input path is not a regular file:\n{input_file}"
         
         if not output_file:
             return False, "Please specify an output file name."
         
         if not deleted_file:
             return False, "Please specify a deleted items file name."
+
+        def _norm(p: str) -> str:
+            return os.path.normcase(os.path.realpath(os.path.abspath(p)))
+
+        in_norm = _norm(input_file)
+        out_norm = _norm(output_file)
+        del_norm = _norm(deleted_file)
         
-        if input_file == output_file:
+        if in_norm == out_norm:
             return False, "Output file cannot be the same as input file."
+        if in_norm == del_norm:
+            return False, "Deleted items file cannot be the same as input file."
+        if out_norm == del_norm:
+            return False, "Output file and deleted items file must be different."
         
         return True, ""
 
@@ -707,33 +747,28 @@ class MainWindow(QtWidgets.QMainWindow):
         output_file = self.out.text().strip()
         deleted_file = self.del_.text().strip()
 
-        # Confirm overwrite
-        if os.path.exists(output_file) and not self.dryrun_check.isChecked():
-            reply = QtWidgets.QMessageBox.question(
-                self,
-                "Confirm Overwrite",
-                f"Output file already exists:\n{output_file}\n\nOverwrite?",
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                QtWidgets.QMessageBox.No
-            )
-            if reply == QtWidgets.QMessageBox.No:
-                return
+        # Confirm overwrite for both output_file and deleted_file
+        if not self.dryrun_check.isChecked():
+            existing_targets = [p for p in (output_file, deleted_file) if os.path.exists(p)]
+            if existing_targets:
+                targets_str = "\n".join(existing_targets)
+                reply = QtWidgets.QMessageBox.question(
+                    self,
+                    "Confirm Overwrite",
+                    f"The following target file(s) already exist:\n{targets_str}\n\nOverwrite?",
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                    QtWidgets.QMessageBox.No,
+                )
+                if reply == QtWidgets.QMessageBox.No:
+                    return
 
         # Build config
         config = self.build_config()
+        self._last_dry_run = config.enable_dry_run
 
         # UI state
         self._processing = True
-        self.run_btn.setEnabled(False)
-        self.open_btn.setEnabled(False)
-        self.inp.setEnabled(False)
-        self.out.setEnabled(False)
-        self.del_.setEnabled(False)
-        self.norm_combo.setEnabled(False)
-        self.strict_check.setEnabled(False)
-        self.explain_check.setEnabled(False)
-        self.dryrun_check.setEnabled(False)
-        self.preserve_meta_check.setEnabled(False)
+        self._set_controls_enabled(False)
         self.stats_panel.hide()
         self.progress.setValue(0)
         self.progress.setFormat("Initializing...")
@@ -747,21 +782,56 @@ class MainWindow(QtWidgets.QMainWindow):
             self.append_log("[GUI] Explain mode: Decision log will be generated")
 
         # Worker thread
-        self.thread = QtCore.QThread(self)
-        self.worker = Worker(input_file, output_file, deleted_file, config)
-        self.worker.moveToThread(self.thread)
+        self._cancel_event = threading.Event()
+        self._worker_thread = QtCore.QThread(self)
+        self.worker = Worker(
+            input_file,
+            output_file,
+            deleted_file,
+            config,
+            cancel_event=self._cancel_event,
+        )
+        self.worker.moveToThread(self._worker_thread)
 
-        self.thread.started.connect(self.worker.run)
+        self._worker_thread.started.connect(self.worker.run)
         self.worker.log.connect(self.append_log)
         self.worker.progress.connect(self.on_progress)
         self.worker.finished.connect(self.on_finished)
+        self.worker.cancelled.connect(self.on_cancelled)
         self.worker.failed.connect(self.on_failed)
 
-        self.worker.finished.connect(self.thread.quit)
-        self.worker.failed.connect(self.thread.quit)
-        self.thread.finished.connect(self.thread.deleteLater)
+        self.worker.finished.connect(self._worker_thread.quit)
+        self.worker.cancelled.connect(self._worker_thread.quit)
+        self.worker.failed.connect(self._worker_thread.quit)
+        self._worker_thread.finished.connect(self.worker.deleteLater)
+        self._worker_thread.finished.connect(self._worker_thread.deleteLater)
+        self._worker_thread.finished.connect(self._clear_thread_refs)
 
-        self.thread.start()
+        self._worker_thread.start()
+
+    def _set_controls_enabled(self, enabled: bool):
+        self.run_btn.setEnabled(enabled)
+        self.cancel_btn.setEnabled(not enabled)
+        self.open_btn.setEnabled(False if not enabled else self.open_btn.isEnabled())
+        self.inp.setEnabled(enabled)
+        self.out.setEnabled(enabled)
+        self.del_.setEnabled(enabled)
+        self.norm_combo.setEnabled(enabled)
+        self.strict_check.setEnabled(enabled)
+        self.explain_check.setEnabled(enabled)
+        self.dryrun_check.setEnabled(enabled)
+        self.preserve_meta_check.setEnabled(enabled)
+
+    def _clear_thread_refs(self):
+        self.worker = None
+        self._worker_thread = None
+        self._cancel_event = None
+
+    def cancel_processing(self):
+        if self._processing and self._cancel_event is not None:
+            self._cancel_event.set()
+            self.cancel_btn.setEnabled(False)
+            self.append_log("[GUI] ⏹ Cancellation requested...")
 
     def on_progress(self, done: int, total: int):
         if total <= 0:
@@ -802,18 +872,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stats_panel.fade_in()
         
         # Re-enable UI
-        self.run_btn.setEnabled(True)
-        self.inp.setEnabled(True)
-        self.out.setEnabled(True)
-        self.del_.setEnabled(True)
-        self.norm_combo.setEnabled(True)
-        self.strict_check.setEnabled(True)
-        self.explain_check.setEnabled(True)
-        self.dryrun_check.setEnabled(True)
-        self.preserve_meta_check.setEnabled(True)
+        self._set_controls_enabled(True)
         
         self._last_output_dir = os.path.dirname(stats.output_file or "")
-        self.open_btn.setEnabled(bool(self._last_output_dir))
+        self.open_btn.setEnabled(not self._last_dry_run and bool(self._last_output_dir))
         
         # Success dialog
         msg_lines = [
@@ -848,21 +910,19 @@ class MainWindow(QtWidgets.QMainWindow):
             "\n".join(msg_lines)
         )
 
+    def on_cancelled(self):
+        self._processing = False
+        self._set_controls_enabled(True)
+        self.progress.setFormat("Cancelled")
+        self.append_log("[GUI] ⏹ Processing cancelled by user. No output files were written.")
+
     def on_failed(self, err: str):
         self._processing = False
         
         self.append_log(f"[GUI] ❌ Error: {err}")
         
         # Re-enable UI
-        self.run_btn.setEnabled(True)
-        self.inp.setEnabled(True)
-        self.out.setEnabled(True)
-        self.del_.setEnabled(True)
-        self.norm_combo.setEnabled(True)
-        self.strict_check.setEnabled(True)
-        self.explain_check.setEnabled(True)
-        self.dryrun_check.setEnabled(True)
-        self.preserve_meta_check.setEnabled(True)
+        self._set_controls_enabled(True)
         
         QtWidgets.QMessageBox.critical(
             self,
@@ -870,6 +930,22 @@ class MainWindow(QtWidgets.QMainWindow):
             f"An error occurred during processing:\n\n{err}\n\n"
             f"Check the log for more details."
         )
+
+    def closeEvent(self, event: QtGui.QCloseEvent):
+        """Ensure background QThread terminates cleanly before closing the window."""
+        if self._processing and self._worker_thread is not None and self._worker_thread.isRunning():
+            if self._cancel_event is not None:
+                self._cancel_event.set()
+            self._worker_thread.quit()
+            if not self._worker_thread.wait(5000):
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    "Operation in Progress",
+                    "Cleaning is still running and could not stop immediately. Please wait for completion.",
+                )
+                event.ignore()
+                return
+        event.accept()
 
     def open_output_folder(self):
         if not self._last_output_dir:
@@ -895,8 +971,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
 <p><b>Normalization Level:</b></p>
 <ul>
-<li><b>Minimal (default):</b> Safe, trim whitespace, lowercase hostname - RECOMMENDED</li>
-<li><b>Standard:</b> Also makes username case-insensitive - finds more duplicates</li>
+<li><b>Minimal (default):</b> Safe, trim username, exact password, lowercase URI scheme/hostname (preserves path/query case) - RECOMMENDED</li>
+<li><b>Standard:</b> Also makes username case-insensitive, normalizes IDN/default ports/query order - finds more duplicates</li>
 <li><b>None:</b> Exact match only - very strict, for debugging</li>
 </ul>
 
@@ -924,17 +1000,20 @@ class MainWindow(QtWidgets.QMainWindow):
 
 <h3 style="color: #00aa44;">Merge Rules</h3>
 <ul>
-<li><b>URIs:</b> All URIs from all duplicates are preserved (union)</li>
+<li><b>URIs:</b> All URIs from all duplicates are preserved (union, including match modes)</li>
 <li><b>Notes:</b> Notes are concatenated with a separator</li>
-<li><b>TOTP:</b> Seeds are preserved if master doesn't have one</li>
+<li><b>TOTP:</b> Copied if master has none; items with conflicting TOTP seeds are kept separate</li>
+<li><b>Organization:</b> Items with different organizationId are never auto-merged</li>
+<li><b>Extra fields:</b> Custom fields, passwordHistory, collectionIds, fido2Credentials, attachments, reprompt preserved</li>
 <li><b>Master selection:</b> Most recently updated item becomes master</li>
 </ul>
 
 <h3 style="color: #00aa44;">Safety Features</h3>
 <ul>
 <li>✅ Automatic backup before processing</li>
-<li>✅ File permissions set to 0600 (owner-only)</li>
-<li>✅ Passwords never printed in logs</li>
+<li>✅ File permissions set to 0600 on POSIX (on Windows, use a private folder ACL)</li>
+<li>✅ Passwords and usernames never printed in logs</li>
+<li>✅ Atomic file writes (temp + replace)</li>
 <li>✅ Idempotent: running twice gives same result</li>
 <li>✅ Deterministic: same input always gives same output</li>
 </ul>
@@ -953,7 +1032,7 @@ class MainWindow(QtWidgets.QMainWindow):
 </p>
 
 <p style="color: #007733; font-size: 10px; margin-top: 20px;">
-Version 2.0.0 - Advanced Edition<br>
+Version 2.0.3 - Advanced Edition<br>
 Deterministic, Idempotent, and Explainable
 </p>
         """

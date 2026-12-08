@@ -79,15 +79,16 @@ def normalize_password_none(password: str) -> str:
 
 def normalize_password_min(password: str) -> str:
     """
-    Normalizzazione minimale: rimuove SOLO whitespace iniziale/finale.
+    Normalizzazione legacy (deprecata per il raggruppamento automatico).
     
-    Rationale: password con whitespace interne sono valide e comuni.
-    Rimuovere spazi esterni previene errori di copia/incolla.
+    Rimuove whitespace iniziale/finale. Mantenuta solo per compatibilità
+    di import diretto; get_password_normalizer() usa normalize_password_none
+    su tutti i livelli per evitare la perdita silenziosa di password distinte.
     """
     return password.strip()
 
 
-# NOTE: Non implementiamo std/aggressive per password - troppo rischioso
+# NOTE: Non applichiamo normalizzazione (nemmeno trim) alle password nel grouping
 
 
 # =============================================================================
@@ -101,24 +102,52 @@ def normalize_uri_none(uri: str) -> str:
 
 def normalize_uri_min(uri: str) -> str:
     """
-    Normalizzazione minimale: trim + lowercase hostname + rimozione trailing slash.
+    Normalizzazione minimale: trim + lowercase scheme e hostname + rimozione trailing slash.
     
-    Questo è il comportamento attuale dello script originale.
-    Rationale: RFC 3986 - hostname è case-insensitive, trailing slash è opzionale.
+    Preserva il case di path, query string e fragment per evitare di unire
+    endpoint o token case-sensitive.
     """
     if not uri:
         return ""
-    return uri.strip().lower().rstrip("/")
+    uri = uri.strip()
+    if not uri:
+        return ""
+
+    try:
+        parsed = urlparse(uri)
+        if parsed.scheme and parsed.netloc:
+            scheme = parsed.scheme.lower()
+            netloc = parsed.netloc.lower()
+            path = parsed.path.rstrip("/")
+            return urlunparse((scheme, netloc, path, parsed.params, parsed.query, parsed.fragment))
+
+        if parsed.scheme and not parsed.netloc:
+            scheme = parsed.scheme.lower()
+            path = parsed.path.rstrip("/") if parsed.path != "/" else ""
+            return urlunparse((scheme, "", path, parsed.params, parsed.query, parsed.fragment))
+
+        if "://" not in uri and not uri.startswith("/") and " " not in uri:
+            pseudo = urlparse(f"//{uri}")
+            if pseudo.netloc:
+                netloc = pseudo.netloc.lower()
+                path = pseudo.path.rstrip("/")
+                rebuilt = urlunparse(("", netloc, path, pseudo.params, pseudo.query, pseudo.fragment))
+                if rebuilt.startswith("//"):
+                    return rebuilt[2:]
+    except Exception:
+        pass
+
+    return uri.rstrip("/")
 
 
 def normalize_uri_std(uri: str) -> str:
     """
     Normalizzazione standard:
-    - lowercase hostname
+    - lowercase scheme e hostname (+ IDN Punycode)
     - rimozione trailing slash
     - rimozione porte di default (80 per http, 443 per https)
     - rimozione fragment (#anchor)
-    - ordinamento query string (opzionale)
+    - ordinamento query string
     
     Rationale: URL equivalenti secondo RFC 3986.
     """
@@ -126,6 +155,8 @@ def normalize_uri_std(uri: str) -> str:
         return ""
     
     uri = uri.strip()
+    if not uri:
+        return ""
     
     # Parse URL
     try:
@@ -139,10 +170,24 @@ def normalize_uri_std(uri: str) -> str:
     netloc = parsed.netloc.lower()
     
     # Rimuovi porte di default
-    if ':' in netloc:
+    if ':' in netloc and not netloc.endswith(']'):
         host, port = netloc.rsplit(':', 1)
         if (scheme == 'http' and port == '80') or (scheme == 'https' and port == '443'):
             netloc = host
+
+    # Normalizza hostname IDN Unicode -> Punycode ASCII
+    if netloc and not netloc.isascii() and not netloc.startswith('['):
+        if ':' in netloc:
+            host, port = netloc.rsplit(':', 1)
+            try:
+                netloc = f"{host.encode('idna').decode('ascii')}:{port}"
+            except UnicodeError:
+                pass
+        else:
+            try:
+                netloc = netloc.encode('idna').decode('ascii')
+            except UnicodeError:
+                pass
     
     # Rimuovi trailing slash da path (se non è root)
     path = parsed.path.rstrip('/') if parsed.path != '/' else parsed.path
@@ -218,16 +263,27 @@ def extract_uris_normalized(item: dict, level: NormalizationLevel = Normalizatio
     Returns:
         Set di URI normalizzati (stringhe)
     """
-    login = item.get("login", {}) or {}
-    uris_list = login.get("uris", []) or []
+    if not isinstance(item, dict):
+        return set()
+    login = item.get("login")
+    if not isinstance(login, dict):
+        return set()
+    uris_list = login.get("uris")
+    if not isinstance(uris_list, list):
+        return set()
     
     normalizer = get_uri_normalizer(level)
     
-    return {
-        normalizer(u.get("uri", ""))
-        for u in uris_list
-        if u.get("uri")
-    }
+    result = set()
+    for u in uris_list:
+        if not isinstance(u, dict):
+            continue
+        raw_uri = u.get("uri")
+        if isinstance(raw_uri, str) and raw_uri.strip():
+            norm_uri = normalizer(raw_uri)
+            if norm_uri:
+                result.add(norm_uri)
+    return result
 
 
 def have_shared_uri(item1: dict, item2: dict, level: NormalizationLevel = NormalizationLevel.MIN) -> bool:
@@ -269,11 +325,10 @@ def get_username_normalizer(level: NormalizationLevel):
 
 def get_password_normalizer(level: NormalizationLevel):
     """Ritorna la funzione di normalizzazione password per il livello specificato."""
-    if level in (NormalizationLevel.NONE, NormalizationLevel.AGGRESSIVE):
-        return normalize_password_none
-    else:
-        # MIN e STD usano entrambi la stessa normalizzazione minima
-        return normalize_password_min
+    # Per decisione conservativa di sicurezza, le password usano sempre match esatto
+    # su tutti i livelli per evitare merge silenziosi di credenziali che differiscono per spazi.
+    _ = level
+    return normalize_password_none
 
 
 def get_uri_normalizer(level: NormalizationLevel):
@@ -303,15 +358,19 @@ def generate_grouping_key(item: dict, level: NormalizationLevel = NormalizationL
         Tupla (username_norm, password_norm) o None se non è un login valido
     """
     # Verifica tipo
-    if item.get("type") != 1:  # Non è un login
+    if not isinstance(item, dict) or item.get("type") != 1:  # Non è un login
         return None
     
-    login = item.get("login", {}) or {}
+    login = item.get("login")
+    if not isinstance(login, dict):
+        return None
     username = login.get("username")
     password = login.get("password")
     
-    # Verifica presenza credenziali
-    if not username or not password:
+    # Verifica presenza credenziali valide (stringhe non vuote; username non solo spazi)
+    if not isinstance(username, str) or not isinstance(password, str):
+        return None
+    if not username.strip() or password == "":
         return None
     
     # Normalizza
@@ -322,54 +381,6 @@ def generate_grouping_key(item: dict, level: NormalizationLevel = NormalizationL
     password_norm = password_normalizer(password)
     
     return (username_norm, password_norm)
-
-
-# =============================================================================
-# VALIDATION HELPERS
-# =============================================================================
-
-def is_valid_uri(uri: str) -> bool:
-    """
-    Valida se una stringa è un URI valido.
-    
-    Controlli basici:
-    - Non vuoto
-    - Contiene uno scheme valido (http, https, ftp, etc.)
-    - Parsing non fallisce
-    """
-    if not uri or not uri.strip():
-        return False
-    
-    try:
-        parsed = urlparse(uri.strip())
-        # Deve avere almeno scheme e netloc
-        return bool(parsed.scheme and parsed.netloc)
-    except Exception:
-        return False
-
-
-def validate_normalization_safety(original: str, normalized: str, field_name: str) -> bool:
-    """
-    Verifica che la normalizzazione non abbia alterato eccessivamente il valore.
-    
-    Args:
-        original: Valore originale
-        normalized: Valore normalizzato
-        field_name: Nome del campo (per logging)
-    
-    Returns:
-        True se la normalizzazione è sicura
-    """
-    # Se normalizzato è vuoto ma originale no → unsafe
-    if not normalized and original:
-        return False
-    
-    # Se lunghezza cambia drasticamente → potenzialmente unsafe
-    if len(normalized) < len(original) * 0.5:
-        # Ha perso più del 50% dei caratteri
-        return False
-    
-    return True
 
 
 # =============================================================================
