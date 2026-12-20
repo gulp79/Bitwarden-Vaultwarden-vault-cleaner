@@ -17,4 +17,4 @@ matplotlib>=3.11.2  # Performance graphs
 # === DEVELOPMENT (Optional) ===
 black>=26.12.0  # Code formatting
 pylint>=4.2.0  # Linting
-mypy>=2.4.1  # Type checking
+mypy>=2.5.0  # Type checking
